@@ -5,6 +5,7 @@
 
 #include <stdbool.h>
 #include <microkit.h>
+#include <libvmm/arch/riscv/fault.h>
 #include <libvmm/tcb.h>
 #include <libvmm/util/util.h>
 
@@ -62,4 +63,6 @@ void tcb_print_regs(size_t vcpu_id)
     printf("    t6: 0x%016lx\n", regs.t6);
 
     printf("    tp: 0x%016lx\n", regs.tp);
+
+    printf("    privilege: %s\n", (regs.sstatus & SSTATUS_SPP) ? "VS" : "VU");
 }

@@ -8,6 +8,9 @@
 #include <libvmm/vcpu.h>
 #include <libvmm/guest.h>
 #include <libvmm/util/util.h>
+#if defined(CONFIG_ARCH_RISCV)
+#include <libvmm/arch/riscv/fault.h>
+#endif
 
 bool guest_start(size_t boot_vcpu_id, uintptr_t kernel_pc, uintptr_t dtb, uintptr_t initrd)
 {
@@ -25,6 +28,7 @@ bool guest_start(size_t boot_vcpu_id, uintptr_t kernel_pc, uintptr_t dtb, uintpt
 #elif defined(CONFIG_ARCH_RISCV)
     regs.a0 = boot_vcpu_id;
     regs.a1 = dtb;
+    regs.sstatus = SSTATUS_SPP; // the guest starts in VS-mode
     regs.pc = kernel_pc;
 #else
 #error "Unsupported guest architecture"

@@ -30,5 +30,4 @@ void vcpu_print_regs(size_t vcpu_id)
     printf("    senvcfg: 0x%016lx\n", microkit_vcpu_riscv_read_reg(vcpu_id, seL4_VCPUReg_SENVCFG));
     printf("    stimecmp: 0x%016lx\n", microkit_vcpu_riscv_read_reg(vcpu_id, seL4_VCPUReg_TIMECMP));
     printf("    htimedelta: 0x%016lx\n", microkit_vcpu_riscv_read_reg(vcpu_id, seL4_VCPUReg_TIMEDELTA));
-    printf("    privilege: %s\n", microkit_vcpu_riscv_read_reg(vcpu_id, seL4_VCPUReg_PRIV) ? "VS" : "VU");
 }

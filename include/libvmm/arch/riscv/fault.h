@@ -6,8 +6,10 @@
 #pragma once
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <microkit.h>
+#include <libvmm/util/util.h>
 
 enum fault_op_code {
     OP_CODE_STORE = 0b0100011,
@@ -78,10 +80,20 @@ void fault_instruction_dump(fault_instruction_t *instruction, seL4_UserContext *
 bool fault_decode_instruction(size_t vcpu_id, seL4_UserContext *regs, seL4_Word htinst, seL4_Word addr,
                               fault_instruction_t *out);
 
+/*
+ * sstatus bits. In the guest's own sstatus (seL4_VCPUReg_SSTATUS) they mean what
+ * they mean to the guest. In the sstatus of the vCPU's thread (seL4_UserContext),
+ * SPP is the privilege the guest hart is in: set in VS-mode, clear in VU-mode.
+ */
+#define SSTATUS_SIE     BIT(1)
+#define SSTATUS_SPIE    BIT(5)
+#define SSTATUS_SPP     BIT(8)
+
 /* Deliver a synchronous exception to the guest's supervisor as a hart would: sepc
- * is the guest's pc, scause and stval as given, sstatus.SPP the privilege the guest
- * was in (seL4_VCPUReg_PRIV), SPIE its SIE and SIE clear; the guest resumes in
- * VS-mode at stvec's BASE. regs are the thread's registers, which are written. */
+ * is the guest's pc, scause and stval as given, the guest's sstatus.SPP the
+ * privilege it was in (regs->sstatus), SPIE its SIE and SIE clear; the guest
+ * resumes in VS-mode at stvec's BASE. regs are the thread's registers, which are
+ * written. */
 bool fault_inject_exception(size_t vcpu_id, seL4_UserContext *regs, seL4_Word cause, seL4_Word tval);
 
 /* The guest's RAM: guest-physical base, where the VMM maps it, and its size.

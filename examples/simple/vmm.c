@@ -140,8 +140,10 @@ void notified(microkit_channel ch)
 /*
  * Test: bind the vCPU to its thread again on every 16th SBI call, every 64th WFI
  * and every fault on emulated memory (which guest user programs take too). The
- * guest must carry on as if nothing happened: the kernel keeps the vCPU's state,
- * its privilege (seL4_VCPUReg_PRIV) included, across the rebinding.
+ * guest must carry on as if nothing happened: the kernel keeps the vCPU's state
+ * across the rebinding. The guest's privilege is its thread's (sstatus.SPP in
+ * seL4_UserContext), which unbinding resets to VU-mode as a thread without a vCPU
+ * must be: the thread's registers are written back afterwards.
  */
 static void test_rebind(microkit_child child, bool vs_ecall, bool wfi, bool vm_fault)
 {
@@ -149,7 +151,14 @@ static void test_rebind(microkit_child child, bool vs_ecall, bool wfi, bool vm_f
     if (!(vs_ecall && ++ecalls % 16 == 0) && !(wfi && ++wfis % 64 == 0) && !vm_fault) {
         return;
     }
-    seL4_Error err = seL4_RISCV_VCPU_SetTCB(BASE_VCPU_CAP + child, BASE_VM_TCB_CAP + child);
+    seL4_UserContext regs;
+    seL4_Error err = seL4_TCB_ReadRegisters(BASE_VM_TCB_CAP + child, false, 0, SEL4_USER_CONTEXT_SIZE, &regs);
+    if (err == seL4_NoError) {
+        err = seL4_RISCV_VCPU_SetTCB(BASE_VCPU_CAP + child, BASE_VM_TCB_CAP + child);
+    }
+    if (err == seL4_NoError) {
+        err = seL4_TCB_WriteRegisters(BASE_VM_TCB_CAP + child, false, 0, SEL4_USER_CONTEXT_SIZE, &regs);
+    }
     if (err != seL4_NoError) {
         LOG_VMM_ERR("rebinding vCPU 0x%lx failed: %d\n", child, err);
         return;

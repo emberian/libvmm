@@ -172,18 +172,12 @@ static bool guest_read_instruction(size_t vcpu_id, seL4_Word pc, uint32_t *instr
     return true;
 }
 
-/* vsstatus */
-#define SSTATUS_SIE     BIT(1)
-#define SSTATUS_SPIE    BIT(5)
-#define SSTATUS_SPP     BIT(8)
-
 bool fault_inject_exception(size_t vcpu_id, seL4_UserContext *regs, seL4_Word cause, seL4_Word tval)
 {
     seL4_CPtr vcpu = BASE_VCPU_CAP + vcpu_id;
-    seL4_RISCV_VCPU_ReadRegs_t priv = seL4_RISCV_VCPU_ReadRegs(vcpu, seL4_VCPUReg_PRIV);
     seL4_RISCV_VCPU_ReadRegs_t sstatus = seL4_RISCV_VCPU_ReadRegs(vcpu, seL4_VCPUReg_SSTATUS);
     seL4_RISCV_VCPU_ReadRegs_t stvec = seL4_RISCV_VCPU_ReadRegs(vcpu, seL4_VCPUReg_STVEC);
-    if (priv.error || sstatus.error || stvec.error) {
+    if (sstatus.error || stvec.error) {
         LOG_VMM_ERR("could not read the registers of vCPU 0x%lx to deliver exception 0x%lx\n", vcpu_id, cause);
         return false;
     }
@@ -191,7 +185,7 @@ bool fault_inject_exception(size_t vcpu_id, seL4_UserContext *regs, seL4_Word ca
     /* What a hart does on a trap into (V)S-mode: sstatus.SPP is the privilege the
      * trap came from, SPIE the interrupt enable it had, and interrupts go off. */
     seL4_Word status = sstatus.value & ~(SSTATUS_SPP | SSTATUS_SPIE | SSTATUS_SIE);
-    if (priv.value) {
+    if (regs->sstatus & SSTATUS_SPP) {
         status |= SSTATUS_SPP;
     }
     if (sstatus.value & SSTATUS_SIE) {
@@ -201,14 +195,14 @@ bool fault_inject_exception(size_t vcpu_id, seL4_UserContext *regs, seL4_Word ca
     if (seL4_RISCV_VCPU_WriteRegs(vcpu, seL4_VCPUReg_SEPC, regs->pc)
         || seL4_RISCV_VCPU_WriteRegs(vcpu, seL4_VCPUReg_SCAUSE, cause)
         || seL4_RISCV_VCPU_WriteRegs(vcpu, seL4_VCPUReg_STVAL, tval)
-        || seL4_RISCV_VCPU_WriteRegs(vcpu, seL4_VCPUReg_SSTATUS, status)
-        || seL4_RISCV_VCPU_WriteRegs(vcpu, seL4_VCPUReg_PRIV, 1)) {
+        || seL4_RISCV_VCPU_WriteRegs(vcpu, seL4_VCPUReg_SSTATUS, status)) {
         LOG_VMM_ERR("could not write the registers of vCPU 0x%lx to deliver exception 0x%lx\n", vcpu_id, cause);
         return false;
     }
 
     /* A synchronous exception goes to stvec's BASE in direct and in vectored mode. */
     regs->pc = stvec.value & ~(seL4_Word)0x3;
+    regs->sstatus = SSTATUS_SPP;
     seL4_Error err = seL4_TCB_WriteRegisters(BASE_VM_TCB_CAP + vcpu_id, false, 0, SEL4_USER_CONTEXT_SIZE, regs);
     if (err != seL4_NoError) {
         LOG_VMM_ERR("could not write the registers of vCPU 0x%lx's thread (error %d)\n", vcpu_id, (int)err);
@@ -264,12 +258,7 @@ static bool fault_handle_virtual_inst(size_t vcpu_id, seL4_UserContext *regs, se
      * a supervisor CSR, a cbo.* its supervisor has not enabled): the guest's
      * supervisor gets the illegal-instruction exception it would get there.
      */
-    seL4_RISCV_VCPU_ReadRegs_t priv = seL4_RISCV_VCPU_ReadRegs(BASE_VCPU_CAP + vcpu_id, seL4_VCPUReg_PRIV);
-    if (priv.error) {
-        LOG_VMM_ERR("could not read the privilege of vCPU 0x%lx (error %d)\n", vcpu_id, (int)priv.error);
-        return false;
-    }
-    if (priv.value == 0) {
+    if (!(regs->sstatus & SSTATUS_SPP)) {
         return fault_inject_exception(vcpu_id, regs, TRAP_ILLEGAL_INSTRUCTION, instruction);
     }
 

@@ -216,6 +216,7 @@ static bool sbi_hsm(size_t vcpu_id, seL4_Word sbi_fid, seL4_UserContext *regs)
         hart_regs.pc = start_addr;
         hart_regs.a0 = hart_id;
         hart_regs.a1 = opaque;
+        hart_regs.sstatus = SSTATUS_SPP; // a started hart is in VS-mode
 
         // TODO: check hart id is valid
         // TODO: check start addr is valid
