@@ -51,6 +51,9 @@ CFLAGS := \
 
 ifeq ($(ARCH),aarch64)
 	ARCH_FLAGS := -target aarch64-none-elf
+else ifeq ($(strip $(MICROKIT_BOARD)), qemu_virt_riscv64)
+	# The Microkit SDK for this board has no F/D (soft-float ABI)
+	ARCH_FLAGS := -march=rv64imac_zicsr_zifencei -mabi=lp64 -target riscv64-none-elf
 else ifeq ($(ARCH),riscv64)
 	ARCH_FLAGS := -march=rv64imafdc -target riscv64-none-elf
 else

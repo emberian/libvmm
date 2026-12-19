@@ -16,9 +16,9 @@
 
     cpus {
         cpu@0 {
-            /* This is the same as the base DTS for QEMU, except we do not support the Zicbom and Zicboz extensions. */
-            riscv,isa-extensions = "i", "m", "a", "f", "d", "c", "h", "zic64b", "zicbop", "ziccamoa", "ziccif", "zicclsm", "ziccrse", "zicntr", "zicsr", "zifencei", "zihintntl", "zihintpause", "zihpm", "zmmul", "za64rs", "zaamo", "zalrsc", "zawrs", "zfa", "zca", "zcd", "zba", "zbb", "zbc", "zbs", "ssccptr", "sscounterenw", "sstc", "sstvala", "sstvecd", "svadu", "svvptc";
-            riscv,isa = "rv64imafdch_zic64b_zicbop_ziccamoa_ziccif_zicclsm_ziccrse_zicntr_zicsr_zifencei_zihintntl_zihintpause_zihpm_zmmul_za64rs_zaamo_zalrsc_zawrs_zfa_zca_zcd_zba_zbb_zbc_zbs_ssccptr_sscounterenw_sstc_sstvala_sstvecd_svadu_svvptc";
+            /* The target: RV64IMAC, Zicntr, Zicsr, Zifencei, Sstc (the timer is the guest vstimecmp). No F/D/V, no Zicbo*. */
+            riscv,isa-extensions = "i", "m", "a", "c", "zicntr", "zicsr", "zifencei", "sstc";
+            riscv,isa = "rv64imac_zicntr_zicsr_zifencei_sstc";
         };
     };
 

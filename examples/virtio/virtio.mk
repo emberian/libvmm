@@ -62,7 +62,12 @@ ifeq ($(ARCH),aarch64)
 else ifeq ($(ARCH),riscv64)
 	# No overlays on RISC-V
 	CLIENT_VM_DT_OVERLAYS :=
+ifeq ($(strip $(MICROKIT_BOARD)), qemu_virt_riscv64)
+	# The Microkit SDK for this board has no F/D (soft-float ABI)
+	ARCH_FLAGS := -march=rv64imac_zicsr_zifencei -mabi=lp64 -target riscv64-none-elf
+else
 	ARCH_FLAGS := -march=rv64imafdc -target riscv64-none-elf
+endif
 else
 	$(error Unsupported ARCH given)
 endif

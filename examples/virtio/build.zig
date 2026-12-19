@@ -29,9 +29,11 @@ const targets = [_]Target {
     },
    .{
         .board = MicrokitBoard.qemu_virt_riscv64,
+        // RV64IMAC: the Microkit SDK for this board has no F/D (soft-float ABI, lp64).
         .zig_target = std.Target.Query{
             .cpu_arch = .riscv64,
-            .cpu_model = .{ .explicit = &std.Target.riscv.cpu.baseline_rv64 },
+            .cpu_model = .{ .explicit = &std.Target.riscv.cpu.generic_rv64 },
+            .cpu_features_add = std.Target.riscv.featureSet(&[_]std.Target.riscv.Feature{ .m, .a, .c, .zicsr, .zifencei }),
             .os_tag = .freestanding,
             .abi = .none,
         },
