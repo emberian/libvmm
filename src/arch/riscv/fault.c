@@ -319,43 +319,31 @@ bool fault_is_write(seL4_Word fsr)
 
 void fault_emulate_read_access(fault_instruction_t *instruction, seL4_UserContext *regs, uint32_t data)
 {
+    /* data is the aligned 32-bit word; the access is at its byte offset. */
+    uint32_t value = data >> ((instruction->addr & 0x3) * 8);
     seL4_Word reg;
-    if (!instruction->from_htinst && instruction->compressed) {
-        reg = fault_get_reg_compressed(regs, instruction->rd);
-    } else {
-        reg = fault_get_reg(regs, instruction->rd);
-    }
-
-    /* Depending on the type of load/store, we have to either sign-extend or zero-extend. */
     switch (instruction->funct3) {
     case FUNCT3_WIDTH_B:
-        /* 8-bit value from memory, then sign-extends to 32-bits */
-        reg |= 0xffffff00;
-        reg &= 0xffffff00;
+        reg = (seL4_Word)(int64_t)(int8_t)value;
         break;
     case FUNCT3_WIDTH_BU:
-    case FUNCT3_WIDTH_HU:
-    case FUNCT3_WIDTH_W:
-        /* All 32-bits should be zero since either we are loading a whole word
-         * or zero-extending to 32-bits. */
-        reg &= 0x00000000;
+        reg = (uint8_t)value;
         break;
     case FUNCT3_WIDTH_H:
-        /* First we bitwise OR to sign-extend to 32-bits, then make sure the
-         * least-significant 16-bits are zero for the data. */
-        reg |= 0xffff0000;
-        reg &= 0xffff0000;
+        reg = (seL4_Word)(int64_t)(int16_t)value;
+        break;
+    case FUNCT3_WIDTH_HU:
+        reg = (uint16_t)value;
+        break;
+    case FUNCT3_WIDTH_W:
+        /* lw sign-extends to 64 bits on RV64 */
+        reg = (seL4_Word)(int64_t)(int32_t)value;
         break;
     default:
+        /* fault_decode_instruction admits no other width */
         LOG_VMM_ERR("invalid funct3 (0x%hhx) at PC 0x%lx\n", instruction->funct3, regs->pc);
-        assert(false);
-        break;
+        return;
     }
-
-    /* If the faulting address is not 4-byte aligned then we manipulate
-     * the data to get the right part of it into the resulting register. */
-    uint8_t data_offset = (instruction->addr & 0x3) * 8;
-    reg |= data >> data_offset;
 
     if (!instruction->from_htinst && instruction->compressed) {
         fault_set_reg_compressed(regs, instruction->rd, reg);
