@@ -65,20 +65,20 @@ VS-mode and the system dies; use QEMU 11.2 or later.
 `tests/` holds guest-side checks of the hypervisor port and the VMM:
 
 * `hyptest.c`, a static user program for the guest (build it like busybox and
-  put it in the cpio as `/bin/hyptest`): `wfi <n>` (user-mode WFIs, each a
-  virtual-instruction fault the VMM resumes), `wfi-straddle`, `ill-straddle`
-  and `segv-straddle` (a trapping instruction whose halfwords are on two
-  pages), `mmio16` (a `c.lw` from the emulated PLIC in the last halfword of a
+  put it in the cpio as `/bin/hyptest`): `wfi <n>` and `vu-csr` (a WFI and an
+  S-mode CSR read from user mode: virtual-instruction faults from VU-mode, for
+  which the VMM delivers an illegal-instruction exception to the guest kernel),
+  `wfi-straddle`, `ill-straddle` and `segv-straddle` (a trapping instruction
+  whose halfwords are on two pages), `mmio16` (a `c.lw` from the emulated PLIC in the last halfword of a
   page whose next page is unmapped), `mmio32` (an `lw` from the PLIC straddling
-  two pages), `cbo` (`cbo.zero/clean/flush/inval`), `vu-csr` (an S-mode CSR read
-  from user mode).
+  two pages), `cbo` (`cbo.zero/clean/flush/inval`).
 * In debug builds the VMM checks its own read of each trapping instruction (the
   walk of the guest's VS-stage table) against stval or htinst, logs the reads
   that cross or end at a page boundary, and counts the WFIs that reach it.
 * `cbo.dts`: the guest DT with Zicbom and Zicboz, for QEMU with
   `zicbom=true,zicboz=true` (`zig build -Doverlay=<abs path>/tests/cbo.dts`).
 * `-Dvmm_defines=VMM_TEST_REBIND`: the VMM binds the vCPU to its thread again on
-  every 16th SBI call and every 64th WFI.
+  every 16th SBI call, every 64th WFI and every fault on emulated memory.
 * `two_vms.system`: two guests, each with its own VMM, vCPU and RAM. Build the
   first as above with `-p <dir>/vm1`, the second with
   `-Doverlay=<abs path>/tests/vm2.dts -Dvmm_defines=VMM_NO_SERIAL -p <dir>/vm2`

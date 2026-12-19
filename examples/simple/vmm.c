@@ -138,16 +138,15 @@ void notified(microkit_channel ch)
  */
 #if defined(VMM_TEST_REBIND) && defined(CONFIG_ARCH_RISCV)
 /*
- * Test: bind the vCPU to its thread again on every 16th SBI call and every 64th
- * WFI. Binding starts the vCPU in VS-mode, which is where both come from as long
- * as no guest user program executes WFI (a VU-mode WFI is a virtual-instruction
- * fault too, and this test cannot tell the two apart). The guest must carry on as
- * if nothing happened: the kernel keeps the vCPU's state across the rebinding.
+ * Test: bind the vCPU to its thread again on every 16th SBI call, every 64th WFI
+ * and every fault on emulated memory (which guest user programs take too). The
+ * guest must carry on as if nothing happened: the kernel keeps the vCPU's state,
+ * its privilege (seL4_VCPUReg_PRIV) included, across the rebinding.
  */
-static void test_rebind(microkit_child child, bool vs_ecall, bool wfi)
+static void test_rebind(microkit_child child, bool vs_ecall, bool wfi, bool vm_fault)
 {
     static uint64_t ecalls, wfis, rebinds;
-    if (!(vs_ecall && ++ecalls % 16 == 0) && !(wfi && ++wfis % 64 == 0)) {
+    if (!(vs_ecall && ++ecalls % 16 == 0) && !(wfi && ++wfis % 64 == 0) && !vm_fault) {
         return;
     }
     seL4_Error err = seL4_RISCV_VCPU_SetTCB(BASE_VCPU_CAP + child, BASE_VM_TCB_CAP + child);
@@ -169,11 +168,12 @@ seL4_Bool fault(microkit_child child, microkit_msginfo msginfo, microkit_msginfo
     bool vs_ecall = vcpu_fault && seL4_GetMR(seL4_VCPUFault_Cause) == TRAP_ENV_CALL_VS_MODE;
     bool wfi = vcpu_fault && seL4_GetMR(seL4_VCPUFault_Cause) == TRAP_VIRTUAL_INSTRUCTION
                && seL4_GetMR(seL4_VCPUFault_Data) == 0x10500073;
+    bool vm_fault = microkit_msginfo_get_label(msginfo) == seL4_Fault_VMFault;
 #endif
     bool success = fault_handle(child, msginfo);
 #if defined(VMM_TEST_REBIND) && defined(CONFIG_ARCH_RISCV)
     if (success) {
-        test_rebind(child, vs_ecall, wfi);
+        test_rebind(child, vs_ecall, wfi, vm_fault);
     }
 #endif
     if (success) {

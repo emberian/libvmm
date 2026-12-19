@@ -3,9 +3,11 @@
  * user program in the Linux guest (static, rv64imac/lp64). Each check prints
  * one line starting "HYPTEST <name>:".
  *
- *   hyptest wfi <n>       n WFIs in a loop (VU-mode WFI is a virtual-instruction
- *                         fault: each one goes to the VMM, which resumes after it)
- *   hyptest wfi-straddle  a WFI whose two halfwords are on two pages
+ *   hyptest wfi <n>       n WFIs in a loop. A user-mode WFI is an illegal instruction
+ *                         (SIGILL) on a hart without H; in VU-mode it is a
+ *                         virtual-instruction fault to the VMM, which delivers the
+ *                         illegal-instruction exception to the guest kernel
+ *   hyptest wfi-straddle  the same with the WFI's two halfwords on two pages
  *   hyptest ill-straddle  a 32-bit illegal instruction (custom-0) whose halfwords are on
  *                         two pages: SIGILL, and the pc the guest kernel was given
  *   hyptest segv-straddle a lw straddling two pages from an unmapped address: the load page
@@ -17,8 +19,8 @@
  *   hyptest cbo           cbo.zero/clean/flush/inval on a 64-byte block
  *   hyptest vu-csr        csrr sstatus from user mode: without H an illegal
  *                         instruction (SIGILL); in VU-mode a virtual-instruction
- *                         fault that goes to the VMM, which must give the guest
- *                         an illegal-instruction trap for the same SIGILL
+ *                         fault to the VMM, which delivers the illegal-instruction
+ *                         exception to the guest kernel for the same SIGILL
  *
  * SPDX-License-Identifier: BSD-2-Clause
  */
@@ -140,13 +142,23 @@ static volatile uint32_t *plic(void)
 
 static int t_wfi(long n)
 {
+    volatile long done = 0;
+    catch(SIGILL);
+    last_sig = 0;
     double t0 = now();
-    for (long i = 0; i < n; i++) {
-        asm volatile("wfi");
+    if (sigsetjmp(env, 1) == 0) {
+        for (long i = 0; i < n; i++) {
+            asm volatile("wfi");
+            done++;
+        }
     }
     double dt = now() - t0;
-    printf("HYPTEST wfi: %ld WFIs in %.3f s (%.1f us each)\n", n, dt, dt * 1e6 / n);
-    return 0;
+    if (last_sig) {
+        printf("HYPTEST wfi: signal %d at pc %p after %ld WFIs\n", last_sig, (void *)sig_pc, (long)done);
+        return last_sig == SIGILL && done == 0 ? 0 : 1;
+    }
+    printf("HYPTEST wfi: FAIL: %ld user-mode WFIs completed in %.3f s\n", n, dt);
+    return 1;
 }
 
 static int t_wfi_straddle(void)
@@ -159,9 +171,18 @@ static int t_wfi_straddle(void)
     make_exec(p, 2 * PAGE);
     printf("HYPTEST wfi-straddle: pages %p and %p are guest-physical 0x%llx and 0x%llx\n", (void *)p,
            (void *)(p + PAGE), (unsigned long long)pfn(p) * PAGE, (unsigned long long)pfn(p + PAGE) * PAGE);
-    call(at, NULL);
-    printf("HYPTEST wfi-straddle: WFI at %p (halves on two pages) completed\n", (void *)at);
-    return 0;
+    catch(SIGILL);
+    catch(SIGSEGV);
+    last_sig = 0;
+    if (sigsetjmp(env, 1) == 0) {
+        call(at, NULL);
+        printf("HYPTEST wfi-straddle: FAIL: user-mode WFI at %p completed\n", (void *)at);
+        return 1;
+    }
+    int ok = last_sig == SIGILL && sig_pc == (uintptr_t)at;
+    printf("HYPTEST wfi-straddle: WFI at %p (halves on two pages): signal %d at pc %p: %s\n",
+           (void *)at, last_sig, (void *)sig_pc, ok ? "as expected" : "UNEXPECTED");
+    return ok ? 0 : 1;
 }
 
 static int t_ill_straddle(void)
