@@ -8,6 +8,7 @@
 #include <libvmm/arch/riscv/plic.h>
 #include <libvmm/arch/riscv/vcpu.h>
 #include <libvmm/arch/riscv/sbi.h>
+#include <libvmm/arch/riscv/fault.h>
 
 /*
  * We emulate SBI based on version 2.0 of the specification.
@@ -265,13 +266,18 @@ static bool sbi_debug_console(seL4_Word sbi_fid, seL4_UserContext *regs)
 {
     switch (sbi_fid) {
     case SBI_DEBUG_CONSOLE_WRITE: {
-        uint32_t num_bytes = regs->a0;
-        uint64_t base_addr_lo = regs->a1;
-        uint64_t base_addr_hi = regs->a2 << 32;
-        char *bytes = (char *)(base_addr_lo | (base_addr_hi << 32));
-        for (int i = 0; i < num_bytes; i++) {
+        /* a1 is the buffer's guest-physical address; a2, its upper half, is for RV32 only. */
+        seL4_Word num_bytes = regs->a0;
+        const char *bytes = guest_ram_ptr(regs->a1, num_bytes);
+        if (regs->a2 != 0 || bytes == NULL) {
+            regs->a0 = SBI_ERR_INVALID_PARAM;
+            return true;
+        }
+        for (seL4_Word i = 0; i < num_bytes; i++) {
             printf("%c", bytes[i]);
         }
+        regs->a0 = SBI_SUCCESS;
+        regs->a1 = num_bytes;
         return true;
     }
     default:
