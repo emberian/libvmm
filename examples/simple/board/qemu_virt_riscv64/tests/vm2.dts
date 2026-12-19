@@ -1,0 +1,16 @@
+/*
+ * SPDX-License-Identifier: BSD-2-Clause
+ */
+/* The second guest of two_vms.system: no UART (the first guest has it); its console is hvc0 over SBI DBCN. */
+/ {
+    soc {
+        serial@10000000 {
+            status = "disabled";
+        };
+    };
+
+    chosen {
+        bootargs = "earlycon=sbi console=hvc0 hyptest.vm=2";
+        /delete-property/ stdout-path;
+    };
+};

@@ -1,0 +1,14 @@
+/*
+ * SPDX-License-Identifier: BSD-2-Clause
+ */
+/* The target plus Zicbom and Zicboz, for a QEMU run with zicbom=true,zicboz=true. */
+/ {
+    cpus {
+        cpu@0 {
+            riscv,isa-extensions = "i", "m", "a", "c", "zicbom", "zicboz", "zicntr", "zicsr", "zifencei", "sstc";
+            riscv,isa = "rv64imac_zicbom_zicboz_zicntr_zicsr_zifencei_sstc";
+            riscv,cbom-block-size = <0x40>;
+            riscv,cboz-block-size = <0x40>;
+        };
+    };
+};

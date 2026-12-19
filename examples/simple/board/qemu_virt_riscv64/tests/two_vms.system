@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+ SPDX-License-Identifier: BSD-2-Clause
+-->
+<!-- Two Linux guests, each with its own VMM, vCPU and RAM. The first has the UART;
+     the second (built with -Doverlay=tests/vm2.dts -Dvmm_defines=VMM_NO_SERIAL) uses hvc0 over SBI.
+     vm1/ and vm2/ are the two builds' install prefixes under one search path. -->
+<system>
+    <memory_region name="guest_ram_1" size="0x10_000_000" page_size="0x200_000" />
+    <memory_region name="guest_ram_2" size="0x10_000_000" page_size="0x200_000" />
+    <memory_region name="serial" size="0x1_000" phys_addr="0x10000000" />
+
+    <protection_domain name="VMM1" priority="254" stack_size="0x2000">
+        <program_image path="vm1/bin/vmm.elf" />
+        <map mr="guest_ram_1" vaddr="0x80000000" perms="rw" setvar_vaddr="guest_ram_vaddr" />
+        <virtual_machine name="linux1">
+            <vcpu id="0" />
+            <map mr="guest_ram_1" vaddr="0x80000000" perms="rwx" />
+            <map mr="serial" vaddr="0x10000000" perms="rw" cached="false" />
+        </virtual_machine>
+        <irq irq="10" id="1" />
+    </protection_domain>
+
+    <protection_domain name="VMM2" priority="254" stack_size="0x2000">
+        <program_image path="vm2/bin/vmm.elf" />
+        <map mr="guest_ram_2" vaddr="0x80000000" perms="rw" setvar_vaddr="guest_ram_vaddr" />
+        <virtual_machine name="linux2">
+            <vcpu id="0" />
+            <map mr="guest_ram_2" vaddr="0x80000000" perms="rwx" />
+        </virtual_machine>
+    </protection_domain>
+</system>

@@ -1,0 +1,17 @@
+#!/bin/busybox sh
+/bin/busybox --install -s /bin
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+mount -t devtmpfs devtmpfs /dev 2>/dev/null
+VM=1
+grep -q "hyptest.vm=2" /proc/cmdline && VM=2
+echo "GUEST-USERSPACE: init running as pid $$ on $(uname -srm) (VM$VM)"
+head -12 /proc/cpuinfo
+if [ "$VM" = 2 ]; then
+    # no input here: show the guest is alive and its WFIs reach its own VMM
+    hyptest wfi 4096
+    i=0
+    while true; do i=$((i+1)); echo "GUEST-USERSPACE: VM2 alive $i"; sleep 5; done
+fi
+echo "GUEST-USERSPACE: shell next"
+exec /bin/sh -i

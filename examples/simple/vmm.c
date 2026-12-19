@@ -106,10 +106,12 @@ void init(void)
         LOG_VMM_ERR("Failed to initialise emulated interrupt controller\n");
         return;
     }
+#if !defined(VMM_NO_SERIAL)
     success = virq_register_passthrough(GUEST_VCPU_ID, SERIAL_IRQ, SERIAL_IRQ_CH);
     assert(success);
     /* Just in case there is already an interrupt available to handle, we ack it here. */
     microkit_irq_ack(SERIAL_IRQ_CH);
+#endif
     /* Finally start the guest */
     guest_start(GUEST_VCPU_ID, kernel_pc, GUEST_DTB_VADDR, GUEST_INIT_RAM_DISK_VADDR);
 }
@@ -134,9 +136,46 @@ void notified(microkit_channel ch)
  * Whenever our guest causes an exception, it gets delivered to this entry point for
  * the VMM to handle.
  */
+#if defined(VMM_TEST_REBIND) && defined(CONFIG_ARCH_RISCV)
+/*
+ * Test: bind the vCPU to its thread again on every 16th SBI call and every 64th
+ * WFI. Binding starts the vCPU in VS-mode, which is where both come from as long
+ * as no guest user program executes WFI (a VU-mode WFI is a virtual-instruction
+ * fault too, and this test cannot tell the two apart). The guest must carry on as
+ * if nothing happened: the kernel keeps the vCPU's state across the rebinding.
+ */
+static void test_rebind(microkit_child child, bool vs_ecall, bool wfi)
+{
+    static uint64_t ecalls, wfis, rebinds;
+    if (!(vs_ecall && ++ecalls % 16 == 0) && !(wfi && ++wfis % 64 == 0)) {
+        return;
+    }
+    seL4_Error err = seL4_RISCV_VCPU_SetTCB(BASE_VCPU_CAP + child, BASE_VM_TCB_CAP + child);
+    if (err != seL4_NoError) {
+        LOG_VMM_ERR("rebinding vCPU 0x%lx failed: %d\n", child, err);
+        return;
+    }
+    rebinds++;
+    if ((rebinds & (rebinds - 1)) == 0) {
+        LOG_VMM("vCPU 0x%lx rebound to its thread %lu times\n", child, rebinds);
+    }
+}
+#endif
+
 seL4_Bool fault(microkit_child child, microkit_msginfo msginfo, microkit_msginfo *reply_msginfo)
 {
+#if defined(VMM_TEST_REBIND) && defined(CONFIG_ARCH_RISCV)
+    bool vcpu_fault = microkit_msginfo_get_label(msginfo) == seL4_Fault_VCPUFault;
+    bool vs_ecall = vcpu_fault && seL4_GetMR(seL4_VCPUFault_Cause) == TRAP_ENV_CALL_VS_MODE;
+    bool wfi = vcpu_fault && seL4_GetMR(seL4_VCPUFault_Cause) == TRAP_VIRTUAL_INSTRUCTION
+               && seL4_GetMR(seL4_VCPUFault_Data) == 0x10500073;
+#endif
     bool success = fault_handle(child, msginfo);
+#if defined(VMM_TEST_REBIND) && defined(CONFIG_ARCH_RISCV)
+    if (success) {
+        test_rebind(child, vs_ecall, wfi);
+    }
+#endif
     if (success) {
         /* Now that we have handled the fault successfully, we reply to it so
          * that the guest can resume execution. */

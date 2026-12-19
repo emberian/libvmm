@@ -106,6 +106,8 @@ pub fn build(b: *std.Build) !void {
 
     const custom_linux = b.option(std.Build.LazyPath, "linux", "Custom Linux image to use") orelse null;
     const custom_initrd = b.option(std.Build.LazyPath, "initrd", "Custom initrd image to use") orelse null;
+    const extra_overlay = b.option([]const u8, "overlay", "Another device tree overlay for the guest, applied last") orelse null;
+    const vmm_defines = b.option([]const u8, "vmm_defines", "Space-separated macros to define for vmm.c (test variants)") orelse "";
 
     const microkit_board_dir = microkit_sdk.path(b, "board").path(b, microkit_board).path(b, microkit_config);
     const microkit_tool = microkit_sdk.path(b, "bin/microkit");
@@ -146,6 +148,10 @@ pub fn build(b: *std.Build) !void {
     });
     dts_cat_cmd.addFileInput(b.path(base_dts_path));
     dts_cat_cmd.addFileInput(b.path(overlay));
+    if (extra_overlay) |o| {
+        dts_cat_cmd.addArg(o);
+        dts_cat_cmd.addFileInput(.{ .cwd_relative = o });
+    }
     const final_dts = dts_cat_cmd.captureStdOut();
 
     // For actually compiling the DTS into a DTB
@@ -167,15 +173,21 @@ pub fn build(b: *std.Build) !void {
     // Link the libvmm library, this will automatically add the libvmm headers as well.
     exe.linkLibrary(libvmm);
 
+    var vmm_flags = std.ArrayList([]const u8){};
+    try vmm_flags.appendSlice(b.allocator, &.{
+        "-Wall",
+        "-Werror",
+        "-Wno-unused-function",
+        "-mstrict-align",
+        b.fmt("-DBOARD_{s}", .{ microkit_board }),
+    });
+    var defines = std.mem.tokenizeScalar(u8, vmm_defines, ' ');
+    while (defines.next()) |d| {
+        try vmm_flags.append(b.allocator, b.fmt("-D{s}", .{ d }));
+    }
     exe.addCSourceFiles(.{
         .files = &.{"vmm.c"},
-        .flags = &.{
-            "-Wall",
-            "-Werror",
-            "-Wno-unused-function",
-            "-mstrict-align",
-            b.fmt("-DBOARD_{s}", .{ microkit_board })
-        }
+        .flags = vmm_flags.items,
     });
 
     const guest_images = b.addObject(.{
