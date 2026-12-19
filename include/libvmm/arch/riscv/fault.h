@@ -78,6 +78,12 @@ void fault_instruction_dump(fault_instruction_t *instruction, seL4_UserContext *
 bool fault_decode_instruction(size_t vcpu_id, seL4_UserContext *regs, seL4_Word htinst, seL4_Word addr,
                               fault_instruction_t *out);
 
+/* Deliver a synchronous exception to the guest's supervisor as a hart would: sepc
+ * is the guest's pc, scause and stval as given, sstatus.SPP the privilege the guest
+ * was in (seL4_VCPUReg_PRIV), SPIE its SIE and SIE clear; the guest resumes in
+ * VS-mode at stvec's BASE. regs are the thread's registers, which are written. */
+bool fault_inject_exception(size_t vcpu_id, seL4_UserContext *regs, seL4_Word cause, seL4_Word tval);
+
 /* The guest's RAM: guest-physical base, where the VMM maps it, and its size.
  * Reading guest memory (page tables, instructions, SBI buffers) is confined to it. */
 void guest_ram_register(uintptr_t gpa, uintptr_t vaddr, size_t size);
