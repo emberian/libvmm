@@ -46,9 +46,6 @@ typedef struct fault_instruction {
 /* Corresponds to lw or sw */
 #define FUNCT3_WIDTH_W  0b010
 
-/* CSR 'stimecmp', for emulating the 'Sstc' extension. */
-#define CSR_STIMECMP 0x14D
-
 enum trap_cause {
     TRAP_ILLEGAL_INSTRUCTION = 2,
     TRAP_ENV_CALL_VS_MODE = 10,
@@ -73,7 +70,17 @@ bool fault_is_read(seL4_Word fsr);
 
 void fault_instruction_dump(fault_instruction_t *instruction, seL4_UserContext *regs);
 
-struct fault_instruction fault_decode_instruction(size_t vcpu_id, seL4_UserContext *regs, seL4_Word ip, seL4_Word addr);
+/* Decode the load or store behind a guest page fault at addr, from htinst
+ * (seL4_VMFault_Instruction) or, when that is 0, from the instruction at the
+ * guest's pc. On failure, say why and return false. */
+bool fault_decode_instruction(size_t vcpu_id, seL4_UserContext *regs, seL4_Word htinst, seL4_Word addr,
+                              fault_instruction_t *out);
+
+/* The guest's RAM: guest-physical base, where the VMM maps it, and its size.
+ * Reading guest memory (page tables, instructions, SBI buffers) is confined to it. */
+void guest_ram_register(uintptr_t gpa, uintptr_t vaddr, size_t size);
+/* The VMM's pointer to [gpa, gpa + len) of guest RAM, or NULL when not all of it is. */
+void *guest_ram_ptr(uintptr_t gpa, size_t len);
 
 static inline seL4_Word fault_get_reg(seL4_UserContext *regs, int index)
 {

@@ -48,10 +48,6 @@ extern char _guest_dtb_image_end[];
 extern char _guest_initrd_image[];
 extern char _guest_initrd_image_end[];
 
-#if defined(CONFIG_ARCH_RISCV)
-uintptr_t guest_ram_vaddr;
-#endif
-
 /* Virtio Console */
 serial_queue_handle_t serial_rx_queue;
 serial_queue_handle_t serial_tx_queue;
@@ -112,7 +108,8 @@ void init(void)
     }
 
 #ifdef CONFIG_ARCH_RISCV
-    guest_ram_vaddr = vmm_config.ram;
+    /* Guest RAM is at the same address in guest-physical memory and in the VMM. */
+    guest_ram_register(vmm_config.ram, vmm_config.ram, vmm_config.ram_size);
 #endif
 
     /* Initialise the virtual GIC driver */
@@ -216,10 +213,6 @@ void notified(microkit_channel ch)
 #endif
     } else if (ch == net_config.rx.id) {
         virtio_net_handle_rx(&virtio_net);
-#ifdef CONFIG_ARCH_RISCV
-    } else if (ch == 2) {
-        sbi_handle_timer();
-#endif
     } else {
         LOG_VMM_ERR("Unexpected channel, ch: 0x%lx\n", ch);
     }

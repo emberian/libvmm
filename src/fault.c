@@ -89,10 +89,21 @@ bool fault_handle_vm_exception(size_t vcpu_id)
     int err = seL4_TCB_ReadRegisters(BASE_VM_TCB_CAP + vcpu_id, false, 0, SEL4_USER_CONTEXT_SIZE, &regs);
     assert(err == seL4_NoError);
 
-    assert(fault_is_read(fsr) || fault_is_write(fsr));
+    if (!fault_is_read(fsr) && !fault_is_write(fsr)) {
+        LOG_VMM_ERR("guest instruction fetch from 0x%lx, which nothing maps (FSR 0x%lx, IP 0x%lx)\n",
+                    addr, fsr, microkit_mr_get(seL4_VMFault_IP));
+        tcb_print_regs(vcpu_id);
+        vcpu_print_regs(vcpu_id);
+        return false;
+    }
 
 #ifdef CONFIG_ARCH_RISCV
-    decoded_instruction = fault_decode_instruction(vcpu_id, &regs, htinst, addr);
+    if (!fault_decode_instruction(vcpu_id, &regs, htinst, addr, &decoded_instruction)) {
+        LOG_VMM_ERR("could not decode the access to 0x%lx (FSR 0x%lx)\n", addr, fsr);
+        tcb_print_regs(vcpu_id);
+        vcpu_print_regs(vcpu_id);
+        return false;
+    }
 #endif
 
     bool success = fault_handle_registered_vm_exceptions(vcpu_id, addr, fsr, &regs);

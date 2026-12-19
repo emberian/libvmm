@@ -12,284 +12,280 @@
 #include <libvmm/arch/riscv/sbi.h>
 #include <libvmm/arch/riscv/vcpu.h>
 
-#define PT_SIZE 512
-#define GET_PPN(x)      (x & (BIT(44) - 1))
-#define VPN_MASK        0x1ff
-#define VPN_SHIFT(l)    (12 + 9 * (l))
-#define GET_VPN(x, l)   (((x) >> VPN_SHIFT(l)) & VPN_MASK)
-#define PPN_SHIFT       12
+/* Sv39/Sv48/Sv57 page-table entries */
 #define PTE_V           BIT(0)
 #define PTE_R           BIT(1)
 #define PTE_W           BIT(2)
 #define PTE_X           BIT(3)
-#define PTE_GET_1G(x)   (((x >> 28) & 0x3ffffff))
-#define PTE_GET_2M(x)   (((x >> 19) & (BIT(35) - 1)))
-#define PTE_GET_4K(x)   (((x >> 10) & (BIT(44) - 1)))
+#define PTE_PPN(pte)    (((pte) >> 10) & (BIT(44) - 1))
+#define VPN(va, level)  (((va) >> (12 + 9 * (level))) & 0x1ff)
 
-#define MODE_SV39 8
-#define MODE_SV48 9
-#define MODE_SV57 10
+#define SATP_MODE(satp) ((satp) >> 60)
+#define SATP_PPN(satp)  ((satp) & (BIT(44) - 1))
+#define SATP_MODE_BARE  0
+#define SATP_MODE_SV39  8
+#define SATP_MODE_SV48  9
+#define SATP_MODE_SV57  10
 
-static seL4_Word guest_virtual_physical(seL4_Word addr, size_t vcpu_id)
+#define INSTRUCTION_WFI 0x10500073
+
+/* Where the guest's RAM is, in guest-physical addresses and in the VMM. */
+static struct {
+    uintptr_t gpa;
+    uintptr_t vaddr;
+    size_t size;
+} guest_ram;
+
+void guest_ram_register(uintptr_t gpa, uintptr_t vaddr, size_t size)
 {
-    seL4_Word satp = 0;
+    guest_ram.gpa = gpa;
+    guest_ram.vaddr = vaddr;
+    guest_ram.size = size;
+}
+
+void *guest_ram_ptr(uintptr_t gpa, size_t len)
+{
+    if (len > guest_ram.size || gpa < guest_ram.gpa || gpa - guest_ram.gpa > guest_ram.size - len) {
+        return NULL;
+    }
+    return (void *)(guest_ram.vaddr + (gpa - guest_ram.gpa));
+}
+
+/*
+ * Translate a guest virtual address through the vCPU's VS-stage table (vsatp).
+ * The table and the page must be in guest RAM. On failure, say why and return false.
+ */
+static bool guest_virtual_physical(size_t vcpu_id, seL4_Word va, seL4_Word *gpa)
+{
     seL4_RISCV_VCPU_ReadRegs_t res = seL4_RISCV_VCPU_ReadRegs(BASE_VCPU_CAP + vcpu_id, seL4_VCPUReg_SATP);
-    assert(!res.error);
-    satp = res.value;
+    if (res.error) {
+        LOG_VMM_ERR("could not read vsatp of vCPU 0x%lx (error %d)\n", vcpu_id, (int)res.error);
+        return false;
+    }
+    seL4_Word satp = res.value;
 
-    uint8_t mode = satp >> 60;
-
-    int level = -1;
-    switch (mode) {
-    case MODE_SV39:
-        level = 2;
+    int levels;
+    switch (SATP_MODE(satp)) {
+    case SATP_MODE_BARE:
+        *gpa = va;
+        return true;
+    case SATP_MODE_SV39:
+        levels = 3;
         break;
-    case MODE_SV48:
-        level = 3;
+    case SATP_MODE_SV48:
+        levels = 4;
         break;
-    case MODE_SV57:
-        level = 4;
+    case SATP_MODE_SV57:
+        levels = 5;
         break;
     default:
-        LOG_VMM_ERR("unsupported satp mode received %d\n", mode);
-        assert(false);
-        return 0;
+        LOG_VMM_ERR("vsatp 0x%lx has an unknown mode\n", satp);
+        return false;
     }
 
-    seL4_Word ppn = GET_PPN(satp);
-    seL4_Word gpa = ppn << PPN_SHIFT;
-    uint64_t pte = 0;
+    /* Bits above the translated ones must all equal the highest translated bit. */
+    int va_bits = 12 + 9 * levels;
+    seL4_Word upper = (seL4_Word)((int64_t)va >> (va_bits - 1));
+    if (upper != 0 && upper != ~(seL4_Word)0) {
+        LOG_VMM_ERR("guest virtual address 0x%lx is not canonical for vsatp mode %lu\n", va, SATP_MODE(satp));
+        return false;
+    }
 
-    /* Read the guest's page table */
-    while (level > 0) {
-        assert(gpa != 0);
-        int vpn = GET_VPN(addr, level);
-        pte = *(uint64_t *)(gpa + 8 * vpn);
-        if (pte & PTE_V && (pte & PTE_R || pte & PTE_X)) {
-            /* We are dealing with a leaf entry */
-            if (level == 2) {
-                /* 1 GiB page */
-                return (PTE_GET_1G(pte) << 30)  | (addr & (BIT(30) - 1));
-            } else if (level == 1) {
-                /* 2 MiB page */
-                return (PTE_GET_2M(pte) << 21) | (addr & (BIT(21) - 1));
-            } else if (level == 0) {
-                /* 4 KiB page */
-                return ((PTE_GET_4K(pte) << 12) | (addr & (BIT(12) - 1)));
-            } else {
-                assert(false);
-            }
-        } else {
-            assert(pte & PTE_V);
+    seL4_Word table = SATP_PPN(satp) << 12;
+    for (int level = levels - 1; level >= 0; level--) {
+        seL4_Word pte_gpa = table + 8 * VPN(va, level);
+        volatile uint64_t *ptep = guest_ram_ptr(pte_gpa, sizeof(uint64_t));
+        if (ptep == NULL) {
+            LOG_VMM_ERR("translating 0x%lx: level-%d page-table entry at guest-physical 0x%lx is not in guest RAM\n",
+                        va, level, pte_gpa);
+            return false;
         }
-        gpa = (pte >> 10) << 12;
-        level--;
+        uint64_t pte = *ptep;
+        if (!(pte & PTE_V) || ((pte & PTE_W) && !(pte & PTE_R))) {
+            LOG_VMM_ERR("translating 0x%lx: level-%d page-table entry 0x%lx is invalid\n", va, level, pte);
+            return false;
+        }
+        seL4_Word ppn = PTE_PPN(pte);
+        if (pte & (PTE_R | PTE_X)) {
+            /* A leaf: a superpage's PPN must be aligned to its size. */
+            if (ppn & (BIT(9 * level) - 1)) {
+                LOG_VMM_ERR("translating 0x%lx: misaligned level-%d superpage 0x%lx\n", va, level, pte);
+                return false;
+            }
+            *gpa = (ppn << 12) | (va & (BIT(12 + 9 * level) - 1));
+            return true;
+        }
+        table = ppn << 12;
     }
 
-    assert(false);
-    return 0;
+    LOG_VMM_ERR("translating 0x%lx: no leaf page-table entry\n", va);
+    return false;
 }
 
-extern bool hart_waiting_for_timer[];
-
-bool fault_handle_virtual_inst(size_t vcpu_id, seL4_UserContext *regs, uint32_t inst)
+static bool guest_read_u16(size_t vcpu_id, seL4_Word va, uint16_t *value)
 {
-    uint8_t op_code = inst & 0x7f;
-    uint8_t funct3 = (inst >> 12) & 7;
-    uint8_t rd = (inst >> 7) & 0x1f;
-    uint8_t rs1 = (inst >> 15) & 0x1f;
-
-    switch (op_code) {
-    case OP_CODE_SYSTEM: {
-        uint16_t csr = inst >> 20;
-        switch (csr) {
-        case CSR_STIMECMP: {
-            if (funct3 == FUNCT3_CSRRW) {
-                uint64_t curr_time = 0;
-                asm volatile("rdtime %0" : "=r"(curr_time));
-                /* We need to put the source (rs1) into the dest (rd) */
-                seL4_Word source = fault_get_reg(regs, rs1);
-                // seL4_Word dest = fault_get_reg(regs, rd);
-                // LOG_VMM("inst: 0x%lx, curr_time 0x%lx, source: 0x%llx, dest: 0x%llx\n", inst, curr_time, source, dest);
-                seL4_RISCV_VCPU_ReadRegs_t res = seL4_RISCV_VCPU_ReadRegs(BASE_VCPU_CAP + vcpu_id, seL4_VCPUReg_SIP);
-                assert(!res.error);
-                res.value &= ~SIP_TIMER;
-                seL4_Error err = seL4_RISCV_VCPU_WriteRegs(BASE_VCPU_CAP + vcpu_id, seL4_VCPUReg_SIP, res.value);
-                assert(!err);
-
-                if (curr_time >= source) {
-                    inject_timer_irq(vcpu_id);
-                } else {
-                    // LOG_VMM("waiting for timer\n");
-                    seL4_Error err = seL4_RISCV_VCPU_WriteRegs(BASE_VCPU_CAP + vcpu_id, seL4_VCPUReg_TIMER, source);
-                    hart_waiting_for_timer[vcpu_id] = true;
-                    assert(!err);
-                }
-                fault_set_reg(regs, rd, source);
-                break;
-            } else {
-                // TODO
-                assert(false);
-            }
-            break;
-        }
-        default:
-            // TODO
-            assert(false);
-            break;
-        }
+    seL4_Word gpa;
+    if (!guest_virtual_physical(vcpu_id, va, &gpa)) {
+        return false;
     }
-    break;
+    volatile uint16_t *p = guest_ram_ptr(gpa, sizeof(uint16_t));
+    if (p == NULL) {
+        LOG_VMM_ERR("guest virtual 0x%lx is guest-physical 0x%lx, which is not guest RAM\n", va, gpa);
+        return false;
+    }
+    *value = *p;
+    return true;
+}
+
+/*
+ * Read the instruction at the guest's pc. Instructions are 16-bit aligned and
+ * each halfword is translated on its own, so a 16-bit instruction in the last
+ * halfword of a page reads nothing beyond it and a 32-bit instruction that
+ * straddles two pages is read from both.
+ */
+static bool guest_read_instruction(size_t vcpu_id, seL4_Word pc, uint32_t *instruction)
+{
+    uint16_t lo, hi = 0;
+    if (pc & 1) {
+        LOG_VMM_ERR("guest pc 0x%lx is misaligned\n", pc);
+        return false;
+    }
+    if (!guest_read_u16(vcpu_id, pc, &lo)) {
+        return false;
+    }
+    if ((lo & 0x3) == 0x3 && !guest_read_u16(vcpu_id, pc + 2, &hi)) {
+        return false;
+    }
+    *instruction = ((uint32_t)hi << 16) | lo;
+    return true;
+}
+
+/*
+ * A virtual-instruction fault: the kernel reports stval, the instruction's bits,
+ * or 0 when the hart does not supply them; then the instruction is read here.
+ */
+static bool fault_handle_virtual_inst(size_t vcpu_id, seL4_UserContext *regs, seL4_Word data)
+{
+    uint32_t instruction = data;
+    if (data == 0 && !guest_read_instruction(vcpu_id, regs->pc, &instruction)) {
+        LOG_VMM_ERR("virtual-instruction fault at guest pc 0x%lx: could not read the instruction\n", regs->pc);
+        return false;
+    }
+
+    switch (instruction) {
+    case INSTRUCTION_WFI:
+        /*
+         * hstatus.VTW is set, so a guest's WFI traps here instead of stalling the
+         * hart. The guest is idle: resume it after the WFI. That is a yield; the
+         * kernel has the hart until the guest runs again, and the guest's own timer
+         * (vstimecmp) and the interrupts this VMM injects are what it waits for.
+         */
+        return fault_advance_vcpu(vcpu_id, regs, false);
     default:
-        // TODO
-        assert(false);
-        break;
+        LOG_VMM_ERR("unhandled virtual instruction 0x%x at guest pc 0x%lx\n", instruction, regs->pc);
+        return false;
     }
-
-    /* Right now we only handle faults from SYSTEM instructions (e.g CSR access),
-     * hence no compressed instructions. */
-    return fault_advance_vcpu(vcpu_id, regs, false);
 }
 
-struct fault_instruction fault_decode_htinst(size_t vcpu_id, uint32_t htinst, seL4_Word addr)
+/* Decode the load or store a guest page fault on an emulated region was made by. */
+static bool decode_access(uint32_t instruction, bool compressed, bool from_htinst, seL4_Word addr,
+                          fault_instruction_t *out)
 {
-    assert(htinst != 0);
+    *out = (fault_instruction_t) {
+        .addr = addr,
+        .from_htinst = from_htinst,
+        .compressed = compressed,
+    };
 
-    uint32_t instruction;
-    if (htinst & (1 << 0)) {
-        instruction = htinst | (1 << 1);
-    } else if ((htinst & 0x3) == 0) {
-        // TODO
-        instruction = 0;
-        LOG_VMM_ERR("TODO: htinst: 0x%x\n", htinst);
-        assert(false);
-    } else {
-        instruction = htinst;
-        assert(false);
-    }
-
-    bool compressed = (htinst & 0x3) == 0x1;
-    if (!compressed) {
-        assert((htinst & 0x3) == 0x3);
+    if (compressed && !from_htinst) {
+        /* Quadrant 0 C.LW and C.SW, with the register in bits 4:2 (x8-x15). */
+        uint16_t c = instruction;
+        uint8_t c_funct3 = c >> 13;
+        if ((c & 0x3) == 0 && c_funct3 == FUNCT3_CLW) {
+            out->op_code = OP_CODE_LOAD;
+            out->funct3 = FUNCT3_WIDTH_W;
+            out->rd = (c >> 2) & 0x7;
+            return true;
+        }
+        if ((c & 0x3) == 0 && c_funct3 == FUNCT3_CSW) {
+            out->op_code = OP_CODE_STORE;
+            out->funct3 = FUNCT3_WIDTH_W;
+            out->rs2 = (c >> 2) & 0x7;
+            return true;
+        }
+        LOG_VMM_ERR("compressed instruction 0x%x is not a 32-bit load or store\n", c);
+        return false;
     }
 
     uint8_t op_code = instruction & 0x7f;
-
-    uint8_t funct3 = (htinst >> 12) & 7;
-
+    uint8_t funct3 = (instruction >> 12) & 0x7;
     switch (op_code) {
-    case OP_CODE_STORE:
-        return (struct fault_instruction) {
-            .addr = addr,
-            .from_htinst = true,
-            .op_code = OP_CODE_STORE,
-            .compressed = compressed,
-            .funct3 = funct3,
-            .rs2 = (instruction >> 20) & (BIT(5) - 1),
-        };
     case OP_CODE_LOAD:
-        return (struct fault_instruction) {
-            .addr = addr,
-            .from_htinst = true,
-            .op_code = OP_CODE_LOAD,
-            .compressed = compressed,
-            .funct3 = funct3,
-            .rd = (instruction >> 7) & (BIT(5) - 1),
-        };
+        switch (funct3) {
+        case FUNCT3_WIDTH_B:
+        case FUNCT3_WIDTH_H:
+        case FUNCT3_WIDTH_W:
+        case FUNCT3_WIDTH_BU:
+        case FUNCT3_WIDTH_HU:
+            break;
+        default:
+            LOG_VMM_ERR("load 0x%x has a width the VMM does not emulate\n", instruction);
+            return false;
+        }
+        out->op_code = OP_CODE_LOAD;
+        out->funct3 = funct3;
+        out->rd = (instruction >> 7) & 0x1f;
+        return true;
+    case OP_CODE_STORE:
+        switch (funct3) {
+        case FUNCT3_WIDTH_B:
+        case FUNCT3_WIDTH_H:
+        case FUNCT3_WIDTH_W:
+            break;
+        default:
+            LOG_VMM_ERR("store 0x%x has a width the VMM does not emulate\n", instruction);
+            return false;
+        }
+        out->op_code = OP_CODE_STORE;
+        out->funct3 = funct3;
+        out->rs2 = (instruction >> 20) & 0x1f;
+        return true;
     default:
-        LOG_VMM_ERR("htinst invalid op code 0x%x\n", op_code);
-        break;
+        LOG_VMM_ERR("instruction 0x%x is not a load or store\n", instruction);
+        return false;
     }
-
-    // assert(funct3 == 2);
-
-    /* TODO: not sure if there's a better way to do this */
-    LOG_VMM_ERR("could not decode instruction\n");
-    assert(false);
-
-    return (struct fault_instruction) {
-        0
-    };
 }
 
-struct fault_instruction fault_decode_instruction(size_t vcpu_id, seL4_UserContext *regs, seL4_Word htinst,
-                                                  seL4_Word addr)
+bool fault_decode_instruction(size_t vcpu_id, seL4_UserContext *regs, seL4_Word htinst, seL4_Word addr,
+                              fault_instruction_t *out)
 {
     if (htinst != 0) {
-        return fault_decode_htinst(vcpu_id, htinst, addr);
+        switch (htinst & 0x3) {
+        case 0x0:
+            /*
+             * A pseudoinstruction (0x3000/0x2000 read, 0x3020/0x2020 write): the fault
+             * was the hart's own access to a VS-stage page-table entry, at addr. The
+             * guest's page tables point outside its RAM; there is nothing to emulate.
+             */
+            LOG_VMM_ERR("guest pc 0x%lx: the VS-stage walk %s its page-table entry at guest-physical 0x%lx, "
+                        "which is not guest RAM (htinst 0x%lx)\n",
+                        regs->pc, (htinst & BIT(5)) ? "writing" : "reading", addr, htinst);
+            return false;
+        case 0x2:
+            LOG_VMM_ERR("guest pc 0x%lx: htinst 0x%lx is reserved\n", regs->pc, htinst);
+            return false;
+        default:
+            /* A transformed instruction; bit 1 clear means the original was 16-bit. */
+            return decode_access(htinst | 0x2, (htinst & 0x2) == 0, true, addr, out);
+        }
     }
 
-    seL4_Word ip = regs->pc;
-    seL4_Word guest_physical = guest_virtual_physical(ip, vcpu_id);
-    // TODO: we should assert that the physical address is less than the size of the guest RAM,
-    // and within RAM but we do not have enough information to do so right now.
-
-    /*
-     * For guest OSes that use the RISC-V 'C' extension we must read the instruction 16-bits at
-     * a time, in order to avoid UB since it is valid for *all* instructions, compressed or not,
-     * to be aligned to 16-bits.
-     */
-    uint16_t instruction_lo = *((uint16_t *)guest_physical);
-    uint16_t instruction_hi = *(uint16_t *)(guest_physical + 2);
-    uint32_t instruction = ((uint32_t)instruction_hi << 16) | instruction_lo;
-    uint8_t op_code = instruction & 0x7f;
-    /* funct3 is from bits 12:14. */
-    uint8_t funct3 = (instruction >> 12) & 0x7;
-
-    /* If we are in here, we are dealing with a compressed instruction */
-    switch (instruction_lo >> 13) {
-    case FUNCT3_CSW:
-        return (struct fault_instruction) {
-            .addr = addr,
-            .from_htinst = false,
-            .compressed = true,
-            .op_code = OP_CODE_STORE,
-            .funct3 = FUNCT3_WIDTH_W,
-            .rs2 = (instruction_lo >> 2) & (BIT(3) - 1),
-        };
-    case FUNCT3_CLW:
-        return (struct fault_instruction) {
-            .addr = addr,
-            .from_htinst = false,
-            .compressed = true,
-            .op_code = OP_CODE_LOAD,
-            .funct3 = FUNCT3_WIDTH_W,
-            .rd = (instruction_lo >> 2) & (BIT(3) - 1),
-        };
-    default:
-        break;
+    uint32_t instruction;
+    if (!guest_read_instruction(vcpu_id, regs->pc, &instruction)) {
+        LOG_VMM_ERR("guest page fault at guest pc 0x%lx: could not read the instruction\n", regs->pc);
+        return false;
     }
-
-    switch (op_code) {
-    case OP_CODE_STORE:
-        return (struct fault_instruction) {
-            .addr = addr,
-            .from_htinst = false,
-            .compressed = false,
-            .op_code = OP_CODE_STORE,
-            .funct3 = funct3,
-            .rs2 = (instruction >> 20) & (BIT(5) - 1),
-        };
-    case OP_CODE_LOAD:
-        return (struct fault_instruction) {
-            .addr = addr,
-            .compressed = false,
-            .from_htinst = false,
-            .op_code = OP_CODE_LOAD,
-            .funct3 = funct3,
-            .rd = (instruction >> 7) & (BIT(5) - 1),
-        };
-    default:
-        LOG_VMM_ERR("invalid op code 0x%x\n", op_code);
-        break;
-    }
-
-    LOG_VMM_ERR("could not decode instruction at PC: 0x%lx\n", ip);
-    assert(false);
-
-    return (struct fault_instruction) {
-        0
-    };
+    return decode_access(instruction, (instruction & 0x3) != 0x3, false, addr, out);
 }
 
 /* This global is valid anytime we are currently handling a virtual memory fault. */
@@ -475,29 +471,24 @@ bool fault_handle(size_t vcpu_id, microkit_msginfo msginfo)
         if (cause == TRAP_ENV_CALL_VS_MODE) {
             return fault_handle_sbi(vcpu_id, &regs);
         } else if (cause == TRAP_VIRTUAL_INSTRUCTION) {
-            uint32_t inst = seL4_GetMR(seL4_VCPUFault_Data);
-            success = fault_handle_virtual_inst(vcpu_id, &regs, inst);
-            if (!success) {
-                LOG_VMM_ERR("unable to handle vCPU virtual instruction fault, instruction: 0x%lx, PC: 0x%lx\n", inst, regs.pc);
-            }
+            success = fault_handle_virtual_inst(vcpu_id, &regs, seL4_GetMR(seL4_VCPUFault_Data));
         } else {
             LOG_VMM_ERR("unhandled vCPU fault cause: 0x%lx\n", seL4_GetMR(seL4_VCPUFault_Cause));
         }
         break;
     }
     default:
-        /* We have reached a genuinely unexpected case, stop the guest. */
-        LOG_VMM_ERR("unknown fault label 0x%lx, stopping guest with ID 0x%lx\n", label, vcpu_id);
-        microkit_vcpu_stop(vcpu_id);
+        LOG_VMM_ERR("unknown fault label 0x%lx\n", label);
         break;
     }
 
     if (!success) {
         /* Dump the TCB and vCPU registers to hopefully get information as
-         * to what has gone wrong. */
+         * to what has gone wrong, and stop the vCPU: it is not resumed. */
         tcb_print_regs(vcpu_id);
         vcpu_print_regs(vcpu_id);
-        LOG_VMM_ERR("Failed to handle %s fault\n", fault_to_string(label));
+        LOG_VMM_ERR("Failed to handle %s fault, stopping vCPU 0x%lx\n", fault_to_string(label), vcpu_id);
+        microkit_vcpu_stop(vcpu_id);
     }
 
     return success;

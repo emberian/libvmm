@@ -281,70 +281,22 @@ static bool sbi_debug_console(seL4_Word sbi_fid, seL4_UserContext *regs)
     }
 }
 
-bool hart_waiting_for_timer[2];
-
-void inject_timer_irq(size_t vcpu_id)
-{
-    seL4_RISCV_VCPU_ReadRegs_t res = seL4_RISCV_VCPU_ReadRegs(BASE_VCPU_CAP + vcpu_id, seL4_VCPUReg_SIP);
-    assert(!res.error);
-    seL4_Word sip = res.value;
-    // res = seL4_RISCV_VCPU_ReadRegs(BASE_VCPU_CAP + vcpu_id, seL4_VCPUReg_SIE);
-    // assert(!res.error);
-    // TODO: we don't actually do anything with SIE, we should probably
-    // be checking that the timer interrupt is even enabled, right?
-    // seL4_Word sie = res.value;
-    sip |= SIP_TIMER;
-    seL4_Error err = seL4_RISCV_VCPU_WriteRegs(BASE_VCPU_CAP + vcpu_id, seL4_VCPUReg_SIP, sip);
-    assert(!err);
-}
-
-void sbi_handle_timer()
-{
-    for (int i = 0; i < 2; i++) {
-        if (hart_waiting_for_timer[i]) {
-            inject_timer_irq(i);
-            hart_waiting_for_timer[i] = false;
-        }
-    }
-}
-
 static bool sbi_timer(size_t vcpu_id, seL4_Word sbi_fid, seL4_UserContext *regs)
 {
     switch (sbi_fid) {
     case SBI_TIMER_SET: {
-        /* stime_value is always 64-bit */
-        uint64_t stime_value = regs->a0;
-
-        // if (vcpu_id != 0) {
-        //     LOG_VMM("setting timer\n");
-        // }
-
-        seL4_RISCV_VCPU_ReadRegs_t res = seL4_RISCV_VCPU_ReadRegs(BASE_VCPU_CAP + vcpu_id, seL4_VCPUReg_SIP);
-        assert(!res.error);
-        res.value &= ~SIP_TIMER;
-        seL4_Error err = seL4_RISCV_VCPU_WriteRegs(BASE_VCPU_CAP + vcpu_id, seL4_VCPUReg_SIP, res.value);
-        assert(!err);
-
-        uint64_t curr_time = 0;
-        asm volatile("rdtime %0" : "=r"(curr_time));
-        if (curr_time >= stime_value) {
-            /* In this case we are already past the target time, so we immediately inject an IRQ. */
-            // TODO: check return value
-            // if (vcpu_id != 0) {
-            //     LOG_VMM("injecting timer\n");
-            // }
-            inject_timer_irq(vcpu_id);
-        } else {
-            err = seL4_RISCV_VCPU_WriteRegs(BASE_VCPU_CAP + vcpu_id, seL4_VCPUReg_TIMER, stime_value);
-            hart_waiting_for_timer[vcpu_id] = true;
-            assert(!err);
+        /*
+         * Sstc: the guest's timer is its vstimecmp, which the kernel keeps per vCPU.
+         * The hart raises the guest's STIP when time + htimedelta >= vstimecmp,
+         * including at once for a deadline already past.
+         */
+        seL4_Error err = seL4_RISCV_VCPU_WriteRegs(BASE_VCPU_CAP + vcpu_id, seL4_VCPUReg_TIMECMP, regs->a0);
+        if (err != seL4_NoError) {
+            LOG_VMM_ERR("could not write vstimecmp of vCPU 0x%lx (error %d)\n", vcpu_id, (int)err);
+            regs->a0 = SBI_ERR_FAILED;
+            return false;
         }
-        // if (vcpu_id != 0)
-        //     LOG_VMM("setting timer stime_value: 0x%lx, curr_time: 0x%lx\n", stime_value, curr_time);
-
-
         regs->a0 = SBI_SUCCESS;
-
         return true;
     }
     default:

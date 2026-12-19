@@ -47,10 +47,6 @@
  * across platforms. */
 #define SERIAL_IRQ_CH 1
 
-#if defined(CONFIG_ARCH_RISCV)
-#define VTIMER_IRQ_CH 2
-#endif
-
 #if defined(BOARD_qemu_virt_aarch64)
 #define SERIAL_IRQ 33
 #elif defined(BOARD_qemu_virt_riscv64)
@@ -100,6 +96,10 @@ void init(void)
         LOG_VMM_ERR("Failed to initialise guest images\n");
         return;
     }
+#if defined(CONFIG_ARCH_RISCV)
+    /* Guest RAM is at the same address in guest-physical memory and in the VMM. */
+    guest_ram_register(guest_ram_vaddr, guest_ram_vaddr, GUEST_RAM_SIZE);
+#endif
     /* Interrupt setup */
     bool success = virq_controller_init(GUEST_VCPU_ID);
     if (!success) {
@@ -124,13 +124,6 @@ void notified(microkit_channel ch)
         }
         break;
     }
-        /* TODO: temporary */
-#ifdef CONFIG_ARCH_RISCV
-    case VTIMER_IRQ_CH: {
-        sbi_handle_timer();
-        break;
-    }
-#endif
     default:
         printf("Unexpected channel, ch: 0x%lx\n", ch);
     }
