@@ -29,6 +29,18 @@
 
 #define INSTRUCTION_WFI 0x10500073
 
+/*
+ * Debug builds check the VMM's own read of guest instructions (the VS-stage walk
+ * below) against the instruction the hart reported, on every fault that carries
+ * one: stval for a virtual-instruction fault, htinst for a guest page fault. They
+ * also count the WFIs that reach the VMM.
+ */
+#if defined(CONFIG_DEBUG_BUILD)
+#define CHECK_INSTRUCTION_READS 1
+#define WFI_COUNTED_VCPUS 16
+static uint64_t wfi_count[WFI_COUNTED_VCPUS];
+#endif
+
 /* Where the guest's RAM is, in guest-physical addresses and in the VMM. */
 static struct {
     uintptr_t gpa;
@@ -164,6 +176,18 @@ static bool guest_read_instruction(size_t vcpu_id, seL4_Word pc, uint32_t *instr
  * A virtual-instruction fault: the kernel reports stval, the instruction's bits,
  * or 0 when the hart does not supply them; then the instruction is read here.
  */
+#if defined(CHECK_INSTRUCTION_READS)
+/* Where an instruction at pc sits relative to a page boundary, for the log. */
+static const char *page_position(seL4_Word pc, uint32_t instruction)
+{
+    if ((pc & 0xfff) != 0xffe) {
+        return NULL;
+    }
+    return (instruction & 0x3) == 0x3 ? "a 32-bit instruction across two pages"
+                                      : "a 16-bit instruction in the last halfword of a page";
+}
+#endif
+
 static bool fault_handle_virtual_inst(size_t vcpu_id, seL4_UserContext *regs, seL4_Word data)
 {
     uint32_t instruction = data;
@@ -171,9 +195,34 @@ static bool fault_handle_virtual_inst(size_t vcpu_id, seL4_UserContext *regs, se
         LOG_VMM_ERR("virtual-instruction fault at guest pc 0x%lx: could not read the instruction\n", regs->pc);
         return false;
     }
+#if defined(CHECK_INSTRUCTION_READS)
+    if (data != 0) {
+        uint32_t read;
+        if (!guest_read_instruction(vcpu_id, regs->pc, &read)) {
+            LOG_VMM_ERR("check: could not read the instruction at guest pc 0x%lx (stval 0x%lx)\n", regs->pc, data);
+        } else if (read != (uint32_t)data) {
+            seL4_Word gpa = 0;
+            seL4_RISCV_VCPU_ReadRegs_t satp = seL4_RISCV_VCPU_ReadRegs(BASE_VCPU_CAP + vcpu_id, seL4_VCPUReg_SATP);
+            guest_virtual_physical(vcpu_id, regs->pc, &gpa);
+            LOG_VMM_ERR("check: the instruction read at guest pc 0x%lx (vsatp 0x%lx, guest-physical 0x%lx) is 0x%x, "
+                        "stval is 0x%lx\n", regs->pc, satp.value, gpa, read, data);
+        } else if (page_position(regs->pc, read)) {
+            LOG_VMM("check: %s at guest pc 0x%lx read as 0x%x, as stval says\n", page_position(regs->pc, read),
+                    regs->pc, read);
+        }
+    }
+#endif
 
     switch (instruction) {
     case INSTRUCTION_WFI:
+#if defined(CHECK_INSTRUCTION_READS)
+        if (vcpu_id < WFI_COUNTED_VCPUS) {
+            uint64_t n = ++wfi_count[vcpu_id];
+            if ((n & (n - 1)) == 0) {
+                LOG_VMM("vCPU 0x%lx: %lu WFIs have reached the VMM\n", vcpu_id, n);
+            }
+        }
+#endif
         /*
          * hstatus.VTW is set, so a guest's WFI traps here instead of stalling the
          * hart. The guest is idle: resume it after the WFI. That is a yield; the
@@ -275,9 +324,34 @@ bool fault_decode_instruction(size_t vcpu_id, seL4_UserContext *regs, seL4_Word 
         case 0x2:
             LOG_VMM_ERR("guest pc 0x%lx: htinst 0x%lx is reserved\n", regs->pc, htinst);
             return false;
-        default:
+        default: {
             /* A transformed instruction; bit 1 clear means the original was 16-bit. */
-            return decode_access(htinst | 0x2, (htinst & 0x2) == 0, true, addr, out);
+            bool decoded = decode_access(htinst | 0x2, (htinst & 0x2) == 0, true, addr, out);
+#if defined(CHECK_INSTRUCTION_READS)
+            uint32_t read;
+            fault_instruction_t from_memory;
+            if (!decoded) {
+                return false;
+            }
+            if (!guest_read_instruction(vcpu_id, regs->pc, &read)
+                || !decode_access(read, (read & 0x3) != 0x3, false, addr, &from_memory)) {
+                LOG_VMM_ERR("check: could not read or decode the access at guest pc 0x%lx (htinst 0x%lx)\n",
+                            regs->pc, htinst);
+            } else {
+                /* A compressed instruction read from memory names x8-x15 by 3 bits. */
+                uint8_t reg = from_memory.compressed ? 8 + from_memory.rd : from_memory.rd;
+                if (from_memory.op_code != out->op_code || from_memory.funct3 != out->funct3
+                    || from_memory.compressed != out->compressed || reg != out->rd) {
+                    LOG_VMM_ERR("check: the instruction 0x%x read at guest pc 0x%lx does not match htinst 0x%lx\n",
+                                read, regs->pc, htinst);
+                } else if (page_position(regs->pc, read)) {
+                    LOG_VMM("check: %s at guest pc 0x%lx read as 0x%x, as htinst 0x%lx says\n",
+                            page_position(regs->pc, read), regs->pc, read, htinst);
+                }
+            }
+#endif
+            return decoded;
+        }
         }
     }
 
