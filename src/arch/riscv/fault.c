@@ -172,10 +172,6 @@ static bool guest_read_instruction(size_t vcpu_id, seL4_Word pc, uint32_t *instr
     return true;
 }
 
-/*
- * A virtual-instruction fault: the kernel reports stval, the instruction's bits,
- * or 0 when the hart does not supply them; then the instruction is read here.
- */
 /* vsstatus */
 #define SSTATUS_SIE     BIT(1)
 #define SSTATUS_SPIE    BIT(5)
@@ -233,6 +229,10 @@ static const char *page_position(seL4_Word pc, uint32_t instruction)
 }
 #endif
 
+/*
+ * A virtual-instruction fault: the kernel reports stval, the instruction's bits,
+ * or 0 when the hart does not supply them; then the instruction is read here.
+ */
 static bool fault_handle_virtual_inst(size_t vcpu_id, seL4_UserContext *regs, seL4_Word data)
 {
     uint32_t instruction = data;
