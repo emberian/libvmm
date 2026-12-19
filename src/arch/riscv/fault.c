@@ -227,6 +227,7 @@ static bool decode_access(uint32_t instruction, bool compressed, bool from_htins
         case FUNCT3_WIDTH_W:
         case FUNCT3_WIDTH_BU:
         case FUNCT3_WIDTH_HU:
+        case FUNCT3_WIDTH_WU:
             break;
         default:
             LOG_VMM_ERR("load 0x%x has a width the VMM does not emulate\n", instruction);
@@ -338,6 +339,9 @@ void fault_emulate_read_access(fault_instruction_t *instruction, seL4_UserContex
     case FUNCT3_WIDTH_W:
         /* lw sign-extends to 64 bits on RV64 */
         reg = (seL4_Word)(int64_t)(int32_t)value;
+        break;
+    case FUNCT3_WIDTH_WU:
+        reg = (uint32_t)value;
         break;
     default:
         /* fault_decode_instruction admits no other width */

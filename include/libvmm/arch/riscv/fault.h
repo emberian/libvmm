@@ -45,6 +45,8 @@ typedef struct fault_instruction {
 #define FUNCT3_WIDTH_HU 0b101
 /* Corresponds to lw or sw */
 #define FUNCT3_WIDTH_W  0b010
+/* Corresponds to lwu (RV64) */
+#define FUNCT3_WIDTH_WU 0b110
 
 enum trap_cause {
     TRAP_ILLEGAL_INSTRUCTION = 2,
