@@ -75,6 +75,8 @@ enum sbi_hsm_function {
 
 enum sbi_debug_console_function {
     SBI_DEBUG_CONSOLE_WRITE = 0,
+    SBI_DEBUG_CONSOLE_READ = 1,
+    SBI_DEBUG_CONSOLE_WRITE_BYTE = 2,
 };
 
 enum sbi_timer_function {
@@ -280,6 +282,16 @@ static bool sbi_debug_console(seL4_Word sbi_fid, seL4_UserContext *regs)
         regs->a1 = num_bytes;
         return true;
     }
+    case SBI_DEBUG_CONSOLE_READ:
+        /* The VMM has no console input for the guest: nothing is ever available. */
+        regs->a0 = SBI_SUCCESS;
+        regs->a1 = 0;
+        return true;
+    case SBI_DEBUG_CONSOLE_WRITE_BYTE:
+        printf("%c", (char)regs->a0);
+        regs->a0 = SBI_SUCCESS;
+        regs->a1 = 0;
+        return true;
     default:
         LOG_VMM_ERR("invalid SBI debug console FID 0x%lx\n", sbi_fid);
         regs->a0 = SBI_ERR_NOT_SUPPORTED;
